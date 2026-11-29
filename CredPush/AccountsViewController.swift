@@ -398,7 +398,7 @@ final class AccountsViewController: UIViewController, UIGestureRecognizerDelegat
 
         if isOpen {
             parts.append(divider())
-            parts.append(couponSection(coupons))
+            parts.append(couponSection(coupons, phone: phone))
             parts.append(toggleRow(it, phone: phone))
             parts.append(detailLink(phone))
             parts.append(ageLine(age, err: err))
@@ -483,8 +483,11 @@ final class AccountsViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     /// 按「名字 + 到期」合并（195 号能有一堆同名券），名字前标真实券种
-    static func groupCoupons(_ coupons: [[String: Any]]) -> [(name: String, kind: String, days: Int?, n: Int)] {
-        var groups: [String: (name: String, kind: String, days: Int?, n: Int)] = [:]
+    /// 带回第一条券的完整字典（兑换要用它的券号 no）
+    static func groupCoupons(_ coupons: [[String: Any]])
+        -> [(name: String, kind: String, days: Int?, n: Int, first: [String: Any])] {
+        var groups: [String: (name: String, kind: String, days: Int?, n: Int,
+                              first: [String: Any])] = [:]
         for c in coupons {
             let name = (c["name"] as? String) ?? "券"
             let exp = (c["expireAt"] as? String) ?? ""
@@ -496,15 +499,15 @@ final class AccountsViewController: UIViewController, UIGestureRecognizerDelegat
                 g.n += 1
                 groups[key] = g
             } else {
-                groups[key] = (name, kind, days, 1)
+                groups[key] = (name, kind, days, 1, c)
             }
         }
         return groups.values.sorted { ($0.days ?? 999) < ($1.days ?? 999) }
     }
 
-    private func couponSection(_ coupons: [[String: Any]]) -> UIView {
-        let title = Theme.label("我的卡券（共 \(coupons.count) 张）", size: 11,
-                                weight: .semibold, color: Theme.dim)
+    private func couponSection(_ coupons: [[String: Any]], phone: String) -> UIView {
+        let title = Theme.label("我的卡券（共 \(coupons.count) 张）· 点「兑换」直接换",
+                                size: 11, weight: .semibold, color: Theme.dim)
         var rows: [UIView] = [title]
         if coupons.isEmpty {
             rows.append(Theme.label("没有券", size: 12, color: Theme.dim))
@@ -516,10 +519,45 @@ final class AccountsViewController: UIViewController, UIGestureRecognizerDelegat
                                        size: 11, color: (g.days ?? 99) <= 3 ? Theme.red : Theme.dim,
                                        mono: true)
                 when.setContentHuggingPriority(.required, for: .horizontal)
-                rows.append(Theme.hstack([left, Theme.spacer(), when], spacing: 8))
+                // ★ 话费「加赠券」只在移动 App 充值触发，不给「兑换」，只展示规则
+                if (g.first["recharge"] as? Bool) == true {
+                    let tip = Theme.label((g.first["hint"] as? String) ?? "充值后可用",
+                                          size: 11, color: Theme.dim, lines: 1)
+                    tip.setContentHuggingPriority(.required, for: .horizontal)
+                    rows.append(Theme.hstack([left, Theme.spacer(), when, tip], spacing: 8))
+                    continue
+                }
+                // ★ 2026-11-29：总览页直接兑换，不用再点进详情
+                let btn = UIButton(type: .system)
+                btn.setTitle("兑换", for: .normal)
+                btn.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+                btn.tintColor = Theme.cyan
+                btn.setContentHuggingPriority(.required, for: .horizontal)
+                let no = (g.first["no"] as? String) ?? ""
+                let nm = g.name
+                btn.addAction(UIAction { [weak self] _ in
+                    guard let self = self else { return }
+                    CouponRedeemer.run(from: self, phone: phone, no: no, name: nm) { ok in
+                        guard ok else { return }
+                        self.dropCoupon(phone: phone, no: no)
+                    }
+                }, for: .touchUpInside)
+                rows.append(Theme.hstack([left, Theme.spacer(), when, btn], spacing: 8))
             }
         }
         return Theme.vstack(rows, spacing: 6)
+    }
+
+    /// 兑换成功：本地立刻剔除这张券并重绘（服务端也清了缓存，下次刷新不会回来）
+    private func dropCoupon(phone: String, no: String) {
+        if let i = items.firstIndex(where: { ($0["phone"] as? String) == phone }) {
+            if var cs = items[i]["coupons"] as? [[String: Any]] {
+                cs.removeAll { ($0["no"] as? String) == no }
+                items[i]["coupons"] = cs
+            }
+        }
+        AccountCache.dropCoupon(phone: phone, no: no)
+        render()
     }
 
     /// 三个「自动」开关：点一下立刻保存，失败弹回原状态

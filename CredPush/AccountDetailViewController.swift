@@ -317,16 +317,12 @@ final class AccountDetailViewController: UIViewController {
     // MARK: - 用券（走面板的 /api/coupon/*，不碰 App 自己那条会话）
 
     private func beginUse(no: String, name: String) {
-        guard !no.isEmpty else { alert("不能兑换", "这张券没有券号"); return }
-        let a = UIAlertController(
-            title: name,
-            message: "用掉这张券？\n会给 \(phone) 发一条短信验证码",
-            preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: "取消", style: .cancel))
-        a.addAction(UIAlertAction(title: "发送验证码", style: .default) { [weak self] _ in
-            self?.sendCouponCode(no: no, name: name)
-        })
-        present(a, animated: true)
+        // ★ 2026-11-29：统一走 CouponRedeemer（账号总览页用的是同一套流程）
+        CouponRedeemer.run(from: self, phone: phone, no: no, name: name) { [weak self] ok in
+            guard let self = self, ok else { return }
+            self.alert("✓ 兑换成功", "\(name) 已提交，24 小时内到账")
+            self.load()
+        }
     }
 
     private func sendCouponCode(no: String, name: String) {
